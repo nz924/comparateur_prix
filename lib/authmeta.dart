@@ -247,7 +247,7 @@ class ApiService {
     required String password,
     required String deviceId,
     String role = 'client',
-    String? codeInvitation,
+    int? restaurantId,
   }) async {
     final data = await _request('POST', '/register', body: {
       'nom': name,
@@ -255,9 +255,29 @@ class ApiService {
       'mot_de_passe': password,
       'device_id': deviceId,
       'role': role,
-      'code_invitation': ?codeInvitation,
+      'restaurant_id': ?restaurantId,
     });
     return _asMap(data, 'inscription');
+  }
+
+  /// Restaurants qui n'ont pas encore de gérant (inscription d'un restaurant).
+  static Future<List<dynamic>> restaurantsInscription() async {
+    final data = await _request('GET', '/restaurants-inscription');
+    return _asList(data, 'restaurants');
+  }
+
+  /// Valide l'e-mail avec le code à 6 chiffres reçu ; renvoie token + user.
+  static Future<Map<String, dynamic>> verifierEmail({
+    required String email,
+    required String code,
+  }) async {
+    final data = await _request('POST', '/verification/email',
+        body: {'email': email, 'code': code});
+    return _asMap(data, 'validation');
+  }
+
+  static Future<void> renvoyerCode(String email) async {
+    await _request('POST', '/verification/renvoyer', body: {'email': email});
   }
 
   static Future<Map<String, dynamic>> login({
@@ -849,6 +869,28 @@ class _LoginPageState extends State<LoginPage>
       }
 
       await _saveSession(result);
+    } on ApiException catch (e) {
+      if (e.statusCode == 403 && mounted) {
+        // Compte restaurant pas encore validé : on demande le code reçu.
+        setState(() => _loading = false);
+        final id = kIsWeb
+            ? null
+            : await Session.deviceId() ?? await androidHardwareId();
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => VerificationEmailPage(
+              email: email,
+              deviceId: id,
+              deviceSecret: id == null ? null : _randomHex(32),
+              renvoyerAuDemarrage: true,
+            ),
+          ),
+        );
+        return;
+      }
+      if (mounted) setState(() => _error = _errorText(e));
     } catch (e) {
       if (mounted) setState(() => _error = _errorText(e));
     } finally {
@@ -1140,7 +1182,9 @@ class _RegisterPageState extends State<RegisterPage> {
   final _name = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
-  final _code = TextEditingController(); // code d'invitation (restaurant)
+  int? _restaurantId; // restaurant choisi (compte restaurant)
+  late final Future<List<dynamic>> _restaurantsLibres =
+      ApiService.restaurantsInscription();
 
   String _role = 'client';
   bool _loading = false;
@@ -1152,7 +1196,7 @@ class _RegisterPageState extends State<RegisterPage> {
   static const _descriptions = {
     'client': 'Commandez dans les restaurants et faites-vous livrer.',
     'livreur': 'Recevez les commandes proches de vous et livrez-les.',
-    'restaurant': 'Recevez les commandes de votre restaurant. Code d’invitation obligatoire.',
+    'restaurant': 'Recevez les commandes de votre restaurant. Un code de validation sera envoyé à votre e-mail.',
   };
 
   Future<void> _register() async {
@@ -1173,8 +1217,8 @@ class _RegisterPageState extends State<RegisterPage> {
           'Le mot de passe doit contenir $_minPassword caractères minimum.');
       return;
     }
-    if (_role == 'restaurant' && _code.text.trim().length < 8) {
-      setState(() => _error = 'Saisissez le code d’invitation de votre restaurant.');
+    if (_role == 'restaurant' && _restaurantId == null) {
+      setState(() => _error = 'Choisissez votre restaurant.');
       return;
     }
     if (kIsWeb || !await biometricAvailable()) {
@@ -1206,8 +1250,24 @@ class _RegisterPageState extends State<RegisterPage> {
         password: password,
         deviceId: deviceId,
         role: _role,
-        codeInvitation: _role == 'restaurant' ? _code.text.trim() : null,
+        restaurantId: _role == 'restaurant' ? _restaurantId : null,
       );
+
+      // Compte restaurant : il faut d'abord valider l'e-mail avec le code reçu.
+      if (response['verification_requise'] == true) {
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => VerificationEmailPage(
+              email: response['email']?.toString() ?? email,
+              deviceId: deviceId,
+              deviceSecret: deviceSecret,
+            ),
+          ),
+        );
+        return;
+      }
 
       final actualName = response['user']?['nom']?.toString();
       final token = response['token']?.toString();
@@ -1237,12 +1297,79 @@ class _RegisterPageState extends State<RegisterPage> {
     }
   }
 
+  /// Liste des restaurants avec recherche, dans une feuille du bas.
+  Future<void> _choisirRestaurant(List<Map> restos) async {
+    final choisi = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        var filtre = '';
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            final liste = restos
+                .where((r) => (r['nom']?.toString() ?? '')
+                    .toLowerCase()
+                    .contains(filtre.toLowerCase()))
+                .toList();
+            return SafeArea(
+              child: SizedBox(
+                height: MediaQuery.of(context).size.height * 0.7,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                      child: TextField(
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          hintText: 'Rechercher votre restaurant',
+                          prefixIcon: Icon(Icons.search),
+                        ),
+                        onChanged: (v) => setSheet(() => filtre = v),
+                      ),
+                    ),
+                    Expanded(
+                      child: liste.isEmpty
+                          ? const Center(
+                              child: Text('Aucun restaurant disponible.',
+                                  style: TextStyle(color: metaMuted)))
+                          : ListView.builder(
+                              itemCount: liste.length,
+                              itemBuilder: (_, i) {
+                                final r = liste[i];
+                                return ListTile(
+                                  leading: const Icon(Icons.store,
+                                      color: metaBlue),
+                                  title: Text(r['nom']?.toString() ?? ''),
+                                  subtitle: r['ville'] == null
+                                      ? null
+                                      : Text(r['ville'].toString()),
+                                  onTap: () => Navigator.pop(
+                                      sheetContext, (r['id'] as num).toInt()),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (choisi != null && mounted) {
+      setState(() {
+        _restaurantId = choisi;
+        _error = null;
+      });
+    }
+  }
+
   @override
   void dispose() {
     _name.dispose();
     _email.dispose();
     _password.dispose();
-    _code.dispose();
     super.dispose();
   }
 
@@ -1341,10 +1468,61 @@ class _RegisterPageState extends State<RegisterPage> {
                         ),
                         if (_role == 'restaurant') ...[
                           const SizedBox(height: 12),
-                          _GlassField(
-                            controller: _code,
-                            hint: 'Code d’invitation (ex : RESTO-AB12-CD34)',
-                            icon: Icons.lock_outline,
+                          FutureBuilder<List<dynamic>>(
+                            future: _restaurantsLibres,
+                            builder: (context, snap) {
+                              if (snap.hasError) {
+                                return const Text(
+                                  'Impossible de charger la liste des restaurants.',
+                                  style: TextStyle(color: Colors.red),
+                                );
+                              }
+                              if (!snap.hasData) {
+                                return const Center(
+                                    child: CircularProgressIndicator());
+                              }
+                              final restos = snap.data!
+                                  .whereType<Map>()
+                                  .toList();
+                              String? nomChoisi;
+                              for (final r in restos) {
+                                if ((r['id'] as num).toInt() == _restaurantId) {
+                                  nomChoisi = r['nom']?.toString();
+                                }
+                              }
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => _choisirRestaurant(restos),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 16),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF5F7FB),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                        color: const Color(0xFFE3E6EC)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.store, color: metaBlue),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          nomChoisi ?? 'Votre restaurant',
+                                          style: TextStyle(
+                                            color: nomChoisi == null
+                                                ? metaMuted
+                                                : Colors.black87,
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(Icons.chevron_right,
+                                          color: metaMuted),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ],
                         if (_error != null) ...[
@@ -1358,6 +1536,194 @@ class _RegisterPageState extends State<RegisterPage> {
                           loading: _loading,
                           colors: const [metaGreen, Color(0xFF2E9E1F)],
                           onPressed: _register,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// VALIDATION DE L'E-MAIL (comptes restaurant)
+// -----------------------------------------------------------------------------
+
+class VerificationEmailPage extends StatefulWidget {
+  final String email;
+  final String? deviceId;
+  final String? deviceSecret;
+  final bool renvoyerAuDemarrage;
+
+  const VerificationEmailPage({
+    super.key,
+    required this.email,
+    this.deviceId,
+    this.deviceSecret,
+    this.renvoyerAuDemarrage = false,
+  });
+
+  @override
+  State<VerificationEmailPage> createState() => _VerificationEmailPageState();
+}
+
+class _VerificationEmailPageState extends State<VerificationEmailPage> {
+  final _code = TextEditingController();
+  bool _loading = false;
+  String? _error;
+  String? _info;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.renvoyerAuDemarrage) _renvoyer();
+  }
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _valider() async {
+    final code = _code.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      setState(() => _error = 'Saisissez le code à 6 chiffres.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _loading = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      final result =
+          await ApiService.verifierEmail(email: widget.email, code: code);
+      final token = result['token']?.toString();
+      final name = result['user']?['nom']?.toString();
+      if (token == null || token.isEmpty || name == null) {
+        throw const ApiException('Réponse de validation invalide.');
+      }
+      final role = result['user']?['role']?.toString() ?? 'restaurant';
+      await Session.saveUser(name, token, role: role);
+
+      // Active l'empreinte sur ce téléphone.
+      final id = widget.deviceId;
+      final secret = widget.deviceSecret;
+      if (id != null && secret != null) {
+        try {
+          await ApiService.registerDevice(
+              deviceId: id, deviceSecret: secret, token: token);
+          await Session.saveDevice(id, secret);
+        } catch (_) {
+          // Pas bloquant : la connexion par e-mail reste possible.
+        }
+      }
+
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => pageAccueil(role, name)),
+        (_) => false,
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _renvoyer() async {
+    setState(() {
+      _error = null;
+      _info = null;
+    });
+    try {
+      await ApiService.renvoyerCode(widget.email);
+      if (mounted) setState(() => _info = 'Un nouveau code a été envoyé.');
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        elevation: 0,
+      ),
+      body: _AnimatedBackground(
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: _FadeSlideIn(
+                  child: Container(
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Icon(Icons.alternate_email,
+                            size: 48, color: metaBlue),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Validez votre e-mail',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 22, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Saisissez le code à 6 chiffres envoyé à\n${widget.email}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: metaMuted),
+                        ),
+                        const SizedBox(height: 18),
+                        _GlassField(
+                          controller: _code,
+                          hint: 'Code à 6 chiffres',
+                          icon: Icons.lock_outline,
+                          type: TextInputType.number,
+                          action: TextInputAction.done,
+                          onSubmitted: (_) => _valider(),
+                        ),
+                        if (_error != null) ...[
+                          const SizedBox(height: 14),
+                          _ErrorBanner(_error!),
+                        ],
+                        if (_info != null) ...[
+                          const SizedBox(height: 14),
+                          Text(_info!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: metaGreen)),
+                        ],
+                        const SizedBox(height: 20),
+                        _GradientButton(
+                          label: 'Valider',
+                          icon: Icons.check_circle_outline,
+                          loading: _loading,
+                          colors: const [metaGreen, Color(0xFF2E9E1F)],
+                          onPressed: _valider,
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: _loading ? null : _renvoyer,
+                          child: const Text('Renvoyer le code'),
                         ),
                       ],
                     ),
