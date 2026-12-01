@@ -1,24 +1,24 @@
-import 'package:flutter/material.dart';
-import 'auth_meta.dart';
+import 'package:flutter/material.dart';  
+import 'authmeta.dart';
 
-void main() {
-  runApp(const MyApp());
+void main() {  
+  runApp(const MyApp());  
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatelessWidget {  
   const MyApp({super.key});
 
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'Comparateur Tunis',
-      theme: ThemeData(
-        colorSchemeSeed: metaBlue,
-        scaffoldBackgroundColor: metaBg,
-        useMaterial3: true,
-      ),
-      home: const LoginPage(),
-    );
-  }
-}
+  @override  
+  Widget build(BuildContext context) {  
+    return MaterialApp(  
+      debugShowCheckedModeBanner: false,  
+      title: 'Comparateur Tunis',  
+      theme: ThemeData(  
+        colorSchemeSeed: metaBlue,  
+        scaffoldBackgroundColor: metaBg,  
+        useMaterial3: true,  
+      ),  
+      home: const LoginPage(),  
+    );  
+  }  
+}  

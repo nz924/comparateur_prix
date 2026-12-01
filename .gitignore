@@ -50,3 +50,7 @@ app.*.map.json
 # Artefacts de session / local
 .chrome-root.sh
 .vscode/settings.json
+node_modules/
+*.bak
+*.bak*
+*.before_*
